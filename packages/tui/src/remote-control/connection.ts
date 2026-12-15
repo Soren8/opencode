@@ -10,6 +10,8 @@ import {
   type ClientFrame,
   type HistoryMessage,
   type PermissionReply,
+  type RemoteModel,
+  type RemoteModelSelection,
   type RemoteServer,
   type ServerFrame,
 } from "./protocol"
@@ -41,6 +43,9 @@ export type RemoteConnectionHooks = {
   history(sessionID: string, limit: number): Promise<HistoryMessage[]>
   status(status: ConnectionStatus, detail?: string): void
   revoked(server: RemoteServer): void
+  model(): RemoteModelSelection | null
+  models(): RemoteModel[]
+  selectModel(input: { providerID: string; modelID: string; variant?: string | null }): RemoteModelSelection
 }
 
 export type RemoteConnectionOptions = {
@@ -213,6 +218,7 @@ export class RemoteConnection {
   private lastChangedSent = 0
   private changedPending = false
   private nonChatTurn = false
+  private lastModel?: string
 
   constructor(options: RemoteConnectionOptions) {
     this.server = options.server
@@ -262,6 +268,11 @@ export class RemoteConnection {
     if (!this.isOpen()) return
     this.sendBinding(binding, !binding.sessionID)
     this.lastBinding = binding
+  }
+
+  setModel(model: RemoteModelSelection | null) {
+    if (!this.isOpen()) return
+    this.sendModel(null, model)
   }
 
   handleEvent(event: Event) {
@@ -406,6 +417,8 @@ export class RemoteConnection {
       const binding = this.hooks.binding()
       this.lastBinding = binding
       this.sendBinding(binding, true)
+      this.lastModel = undefined
+      this.sendModel(null, this.hooks.model())
       this.startTimers(socket)
     })
     socket.addEventListener("message", (event) => {
@@ -556,6 +569,14 @@ export class RemoteConnection {
       title: binding.title,
       directory: binding.directory,
     })
+  }
+
+  private sendModel(id: string | null, model: RemoteModelSelection | null) {
+    if (!model) return
+    const key = JSON.stringify([model.provider_id, model.model_id, model.variant])
+    if (id === null && key === this.lastModel) return
+    this.lastModel = key
+    this.send({ type: "model", id, ...model })
   }
 
   private boundSessionID() {
@@ -738,6 +759,12 @@ export class RemoteConnection {
       case "new_session":
         await this.handleNewSession()
         return
+      case "models":
+        this.send({ type: "models", id: frame.id, current: this.hooks.model(), models: this.hooks.models() })
+        return
+      case "set_model":
+        this.handleSetModel(frame)
+        return
     }
   }
 
@@ -813,6 +840,19 @@ export class RemoteConnection {
       this.send({ type: "history", id: frame.id, session_id: sessionID, messages })
     } catch {
       this.send({ type: "history", id: frame.id, session_id: sessionID, messages: [] })
+    }
+  }
+
+  private handleSetModel(frame: Extract<ServerFrame, { type: "set_model" }>) {
+    try {
+      const model = this.hooks.selectModel({
+        providerID: frame.provider_id,
+        modelID: frame.model_id,
+        variant: frame.variant,
+      })
+      this.sendModel(frame.id, model)
+    } catch (error) {
+      this.send({ type: "error", id: frame.id, message: remoteErrorMessage(error) })
     }
   }
 

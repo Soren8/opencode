@@ -8,6 +8,7 @@ import {
   type RemoteConnectionHooks,
   RemoteConnection,
 } from "../../src/remote-control/connection"
+import type { RemoteModel, RemoteModelSelection } from "../../src/remote-control/protocol"
 
 type WsLike = {
   send(data: string): void
@@ -108,6 +109,12 @@ function makeConnection(
     history?: (sessionID: string, limit: number) => Promise<{ role: "user" | "assistant"; text: string }[]>
   },
 ) {
+  const models: RemoteModel[] = [
+    { provider_id: "go", provider_name: "Go", model_id: "flash", name: "Flash", variants: ["low", "high"] },
+    { provider_id: "go", provider_name: "Go", model_id: "pro", name: "Pro", variants: [] },
+  ]
+  const variants: Record<string, string | null> = {}
+  let model: RemoteModelSelection | null = { provider_id: "go", model_id: "flash", variant: "high" }
   let binding: RemoteBinding = overrides?.binding?.() ?? {
     sessionID: "ses_1",
     title: "Test",
@@ -149,6 +156,21 @@ function makeConnection(
     revoked: () => {
       calls.revoked += 1
     },
+    model: () => model,
+    models: () => models,
+    selectModel: (input) => {
+      const info = models.find((item) => item.provider_id === input.providerID && item.model_id === input.modelID)
+      if (!info) throw new Error(`Model ${input.providerID}/${input.modelID} is not available`)
+      const key = `${input.providerID}/${input.modelID}`
+      if (input.variant !== undefined) {
+        if (input.variant !== null && !info.variants.includes(input.variant)) {
+          throw new Error(`Variant ${input.variant} is not available for ${key}`)
+        }
+        variants[key] = input.variant
+      }
+      model = { provider_id: input.providerID, model_id: input.modelID, variant: variants[key] ?? null }
+      return model
+    },
   }
   const conn = new RemoteConnection({
     server: { base, token: "tok", device_id: "dev_1", label: "test" },
@@ -164,7 +186,15 @@ function makeConnection(
       reconnectMaxDelay: 80,
     },
   })
-  return { conn, calls, setBinding: (next: RemoteBinding) => (binding = next) }
+  return {
+    conn,
+    calls,
+    setBinding: (next: RemoteBinding) => (binding = next),
+    setModel: (next: RemoteModelSelection) => {
+      model = next
+      conn.setModel(next)
+    },
+  }
 }
 
 test("sends hello and relays prompt, deltas, tools, permissions, done and changed", async () => {
@@ -276,7 +306,7 @@ test("sends hello and relays prompt, deltas, tools, permissions, done and change
     conn.handleEvent(event("session.status", { sessionID: "ses_1", status: { type: "idle" } }))
 
     await waitFor(() => server.frames.find((frame) => frame.type === "done"), "done frame")
-    const frames = server.frames.filter((frame) => frame.type !== "hello")
+    const frames = server.frames.filter((frame) => frame.type !== "hello" && frame.type !== "model")
     expect(frames.map((frame) => frame.type)).toEqual([
       "delta",
       "delta",
@@ -369,6 +399,72 @@ test("new session, history, permission replies and abort", async () => {
     )
     expect(calls.aborts).toEqual(["ses_2"])
     expect(aborted).toEqual({ type: "error", id: "p9", message: "Aborted" })
+  } finally {
+    conn.stop()
+    server.stop()
+  }
+})
+
+test("lists models and switches model and reasoning variant", async () => {
+  const server = fakeServer()
+  const { conn } = makeConnection(server.base)
+  try {
+    conn.start()
+    await waitFor(() => server.frames.find((frame) => frame.type === "hello"), "hello")
+    const initial = await waitFor(() => server.frames.find((frame) => frame.type === "model"), "initial model frame")
+    expect(initial).toEqual({ type: "model", id: null, provider_id: "go", model_id: "flash", variant: "high" })
+
+    server.send({ type: "models", id: "m1" })
+    const list = await waitFor(() => server.frames.find((frame) => frame.id === "m1"), "models frame")
+    expect(list).toEqual({
+      type: "models",
+      id: "m1",
+      current: { provider_id: "go", model_id: "flash", variant: "high" },
+      models: [
+        { provider_id: "go", provider_name: "Go", model_id: "flash", name: "Flash", variants: ["low", "high"] },
+        { provider_id: "go", provider_name: "Go", model_id: "pro", name: "Pro", variants: [] },
+      ],
+    })
+
+    server.send({ type: "set_model", id: "s1", provider_id: "go", model_id: "flash", variant: "low" })
+    const lowered = await waitFor(() => server.frames.find((frame) => frame.id === "s1"), "set_model reply")
+    expect(lowered).toEqual({ type: "model", id: "s1", provider_id: "go", model_id: "flash", variant: "low" })
+
+    server.send({ type: "set_model", id: "s2", provider_id: "go", model_id: "pro" })
+    const switched = await waitFor(() => server.frames.find((frame) => frame.id === "s2"), "set_model reply")
+    expect(switched).toEqual({ type: "model", id: "s2", provider_id: "go", model_id: "pro", variant: null })
+
+    server.send({ type: "set_model", id: "s3", provider_id: "go", model_id: "missing" })
+    const missing = await waitFor(() => server.frames.find((frame) => frame.id === "s3"), "set_model error")
+    expect(missing).toEqual({ type: "error", id: "s3", message: "Model go/missing is not available" })
+
+    server.send({ type: "set_model", id: "s4", provider_id: "go", model_id: "flash", variant: "max" })
+    const badVariant = await waitFor(() => server.frames.find((frame) => frame.id === "s4"), "variant error")
+    expect(badVariant).toEqual({ type: "error", id: "s4", message: "Variant max is not available for go/flash" })
+  } finally {
+    conn.stop()
+    server.stop()
+  }
+})
+
+test("pushes model changes made in the TUI once each", async () => {
+  const server = fakeServer()
+  const { conn, setModel } = makeConnection(server.base)
+  try {
+    conn.start()
+    await waitFor(() => server.frames.find((frame) => frame.type === "model"), "initial model frame")
+    setModel({ provider_id: "go", model_id: "flash", variant: "high" })
+    setModel({ provider_id: "go", model_id: "pro", variant: null })
+    setModel({ provider_id: "go", model_id: "pro", variant: null })
+    await waitFor(
+      () => (server.frames.filter((frame) => frame.type === "model").length >= 2 ? true : undefined),
+      "pushed model frame",
+    )
+    await Bun.sleep(30)
+    expect(server.frames.filter((frame) => frame.type === "model")).toEqual([
+      { type: "model", id: null, provider_id: "go", model_id: "flash", variant: "high" },
+      { type: "model", id: null, provider_id: "go", model_id: "pro", variant: null },
+    ])
   } finally {
     conn.stop()
     server.stop()

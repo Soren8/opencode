@@ -20,12 +20,28 @@ export type HistoryMessage = {
 
 export type PermissionReply = "once" | "always" | "reject"
 
+export type RemoteModel = {
+  provider_id: string
+  provider_name: string
+  model_id: string
+  name: string
+  variants: string[]
+}
+
+export type RemoteModelSelection = {
+  provider_id: string
+  model_id: string
+  variant: string | null
+}
+
 export type ServerFrame =
   | { type: "prompt"; id: string; text: string }
   | { type: "abort"; id: string }
   | { type: "permission_reply"; request_id: string; reply: PermissionReply }
   | { type: "history"; id: string; limit: number }
   | { type: "new_session" }
+  | { type: "models"; id: string }
+  | { type: "set_model"; id: string; provider_id: string; model_id: string; variant?: string | null }
 
 export type ClientFrame =
   | {
@@ -44,6 +60,8 @@ export type ClientFrame =
   | { type: "error"; id: string | null; message: string }
   | { type: "history"; id: string; session_id: string | null; messages: HistoryMessage[] }
   | { type: "changed"; session_id: string }
+  | { type: "models"; id: string; current: RemoteModelSelection | null; models: RemoteModel[] }
+  | ({ type: "model"; id: string | null } & RemoteModelSelection)
 
 export function parsePairing(input: string): PairingInput | undefined {
   const value = input.trim()
@@ -100,6 +118,20 @@ export function parseServerFrame(raw: string): ServerFrame | undefined {
   }
   if (value.type === "new_session") {
     return { type: "new_session" }
+  }
+  if (value.type === "models" && typeof value.id === "string") {
+    return { type: "models", id: value.id }
+  }
+  if (
+    value.type === "set_model" &&
+    typeof value.id === "string" &&
+    typeof value.provider_id === "string" &&
+    typeof value.model_id === "string"
+  ) {
+    const frame = { type: "set_model" as const, id: value.id, provider_id: value.provider_id, model_id: value.model_id }
+    if (!("variant" in value)) return frame
+    if (value.variant !== null && typeof value.variant !== "string") return undefined
+    return { ...frame, variant: value.variant }
   }
   return undefined
 }

@@ -53,6 +53,29 @@ test("parses server frames and rejects malformed ones", () => {
   expect(parseServerFrame("not json")).toBeUndefined()
 })
 
+test("parses model list and selection frames", () => {
+  expect(parseServerFrame(JSON.stringify({ type: "models", id: "m1" }))).toEqual({ type: "models", id: "m1" })
+  expect(
+    parseServerFrame(
+      JSON.stringify({ type: "set_model", id: "s1", provider_id: "opencode-go", model_id: "deepseek", variant: "low" }),
+    ),
+  ).toEqual({ type: "set_model", id: "s1", provider_id: "opencode-go", model_id: "deepseek", variant: "low" })
+  expect(
+    parseServerFrame(JSON.stringify({ type: "set_model", id: "s2", provider_id: "p", model_id: "m", variant: null })),
+  ).toEqual({ type: "set_model", id: "s2", provider_id: "p", model_id: "m", variant: null })
+  expect(parseServerFrame(JSON.stringify({ type: "set_model", id: "s3", provider_id: "p", model_id: "m" }))).toEqual({
+    type: "set_model",
+    id: "s3",
+    provider_id: "p",
+    model_id: "m",
+  })
+  expect(parseServerFrame(JSON.stringify({ type: "set_model", id: "s4", provider_id: "p" }))).toBeUndefined()
+  expect(
+    parseServerFrame(JSON.stringify({ type: "set_model", id: "s5", provider_id: "p", model_id: "m", variant: 3 })),
+  ).toBeUndefined()
+  expect(parseServerFrame(JSON.stringify({ type: "models" }))).toBeUndefined()
+})
+
 test("formats history with ordered assistant text and tool lines", () => {
   const parts = [
     { type: "reasoning", id: "r", sessionID: "s", messageID: "m", text: "hidden", time: { start: 1 } },

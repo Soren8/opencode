@@ -11,7 +11,7 @@ import { useLocal } from "./local"
 import { useEvent } from "./event"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
-import { formatHistory, type RemoteServer } from "../remote-control/protocol"
+import { formatHistory, type RemoteModelSelection, type RemoteServer } from "../remote-control/protocol"
 import { loadServers, remoteControlFile, saveServers } from "../remote-control/store"
 import {
   claimRemote,
@@ -126,6 +126,49 @@ export const { context: RemoteControlContext, use: useRemoteControl, provider: R
         return formatHistory(result.data ?? [])
       }
 
+      function model(): RemoteModelSelection | null {
+        const current = local.model.current()
+        if (!current) return null
+        return {
+          provider_id: current.providerID,
+          model_id: current.modelID,
+          variant: local.model.variant.current() ?? null,
+        }
+      }
+
+      function models() {
+        return sync.data.provider.flatMap((provider) =>
+          Object.entries(provider.models)
+            .filter(([, info]) => info.status !== "deprecated")
+            .map(([id, info]) => ({
+              provider_id: provider.id,
+              provider_name: provider.name,
+              model_id: id,
+              name: info.name,
+              variants: Object.keys(info.variants ?? {}),
+            })),
+        )
+      }
+
+      function selectModel(input: { providerID: string; modelID: string; variant?: string | null }) {
+        const key = `${input.providerID}/${input.modelID}`
+        const info = sync.data.provider.find((provider) => provider.id === input.providerID)?.models[input.modelID]
+        if (!info || info.status === "deprecated") throw new Error(`Model ${key} is not available`)
+        if (typeof input.variant === "string" && !Object.keys(info.variants ?? {}).includes(input.variant)) {
+          throw new Error(`Variant ${input.variant} is not available for ${key}`)
+        }
+        if (!local.agent.current()) throw new Error("No agent selected")
+        batch(() => {
+          local.model.set({ providerID: input.providerID, modelID: input.modelID }, { recent: true })
+          if (input.variant !== undefined) local.model.variant.set(input.variant ?? undefined)
+        })
+        const selected = model()
+        if (!selected || selected.provider_id !== input.providerID || selected.model_id !== input.modelID) {
+          throw new Error(`Could not switch to ${key}`)
+        }
+        return selected
+      }
+
       function stopConnection() {
         const current = connection
         connection = undefined
@@ -174,6 +217,9 @@ export const { context: RemoteControlContext, use: useRemoteControl, provider: R
               if (connection !== self) return
               handleRevoked(revokedServer)
             },
+            model,
+            models,
+            selectModel,
           },
         })
         connection = self
@@ -240,6 +286,10 @@ export const { context: RemoteControlContext, use: useRemoteControl, provider: R
 
       createEffect(() => {
         connection?.setBinding(binding())
+      })
+
+      createEffect(() => {
+        connection?.setModel(model())
       })
 
       onCleanup(() => {
