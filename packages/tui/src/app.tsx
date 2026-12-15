@@ -44,7 +44,8 @@ import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogStatus } from "./component/dialog-status"
 import { DialogRemoteControl } from "./component/dialog-remote-control"
-import { RemoteControlProvider } from "./context/remote-control"
+import { RemoteControlProvider, useRemoteControl } from "./context/remote-control"
+import { supervisedRestart } from "./supervisor"
 import { DialogDebug } from "./component/dialog-debug"
 import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
@@ -390,6 +391,22 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const pluginRuntime = usePluginRuntime()
   const attention = createTuiAttention({ renderer, config: tuiConfig, kv })
   const clipboard = useClipboard()
+  const remoteControl = useRemoteControl()
+
+  const busy = createMemo(() => Object.values(sync.data.session_status).some((status) => status.type !== "idle"))
+  const restart = supervisedRestart({
+    dir: process.env.OPENCODE_SUPERVISOR_DIR,
+    busy,
+    sessionID: () => (route.data.type === "session" ? route.data.sessionID : undefined),
+    remote: () => remoteControl.active()?.base,
+    exit: () => void exit(),
+  })
+  if (restart) {
+    createEffect(() => {
+      if (!busy()) restart.check()
+    })
+    onCleanup(() => restart.dispose())
+  }
 
   const api = createTuiApi(
     createTuiApiAdapters({

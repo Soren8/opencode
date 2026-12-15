@@ -13,6 +13,7 @@ import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
 import { formatHistory, type RemoteModelSelection, type RemoteServer } from "../remote-control/protocol"
 import { loadServers, remoteControlFile, saveServers } from "../remote-control/store"
+import { readRestore } from "../supervisor"
 import {
   claimRemote,
   type ConnectionStatus,
@@ -40,7 +41,13 @@ export const { context: RemoteControlContext, use: useRemoteControl, provider: R
       let createdBinding: RemoteBinding | undefined
 
       void loadServers(file)
-        .then((list) => setServers(list))
+        .then(async (list) => {
+          setServers(list)
+          // After a supervised restart, rejoin the remote that was active before it.
+          const restore = await readRestore(process.env.OPENCODE_SUPERVISOR_DIR)
+          const server = list.find((item) => item.base === restore.remote)
+          if (server && !connection) openConnection(server)
+        })
         .catch(() => undefined)
 
       function currentDirectory() {
