@@ -371,12 +371,9 @@ function ApiMethod(props: ApiMethodProps) {
           opencode: (
             <box gap={1}>
               <text fg={theme.textMuted}>
-                OpenCode Zen gives you access to all the best coding models at the cheapest prices with a single API
-                key.
+                OpenCode Zen gives you access to all the best coding models at the cheapest prices.
               </text>
-              <text fg={theme.text}>
-                Go to <span style={{ fg: theme.primary }}>https://opencode.ai/zen</span> to get a key
-              </text>
+              <text fg={theme.text}>Enter a service account key. To use your own account, go back and pick it.</text>
             </box>
           ),
           "opencode-go": (
@@ -386,8 +383,9 @@ function ApiMethod(props: ApiMethodProps) {
                 with generous usage limits.
               </text>
               <text fg={theme.text}>
-                Go to <span style={{ fg: theme.primary }}>https://opencode.ai/go</span> and enable OpenCode Go
+                Enable it at <span style={{ fg: theme.primary }}>https://opencode.ai/go</span>
               </text>
+              <text fg={theme.text}>Enter a service account key. To use your own account, go back and pick it.</text>
             </box>
           ),
         })[props.providerID] ?? undefined

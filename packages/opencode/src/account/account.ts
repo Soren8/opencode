@@ -476,6 +476,27 @@ const layer: Layer.Layer<Service, never, AccountRepo.Service | HttpClient.HttpCl
   }),
 )
 
+export const defaultConsoleUrl = "https://opencode.ai/console"
+
+/** Polls a device login until it is approved, refused, or expires. */
+export const waitForLogin = (
+  service: Pick<Interface, "poll">,
+  login: Login,
+): Effect.Effect<PollResult, AccountError> => {
+  const poll = (wait: Duration.Duration): Effect.Effect<PollResult, AccountError> =>
+    Effect.gen(function* () {
+      yield* Effect.sleep(wait)
+      const result = yield* service.poll(login)
+      if (result._tag === "PollPending") return yield* poll(wait)
+      if (result._tag === "PollSlow") return yield* poll(Duration.sum(wait, Duration.seconds(5)))
+      return result
+    })
+  return poll(login.interval).pipe(
+    Effect.timeout(login.expiry),
+    Effect.catchTag("TimeoutError", () => Effect.succeed(new PollExpired())),
+  )
+}
+
 export const node = LayerNode.make({ service: Service, layer: layer, deps: [AccountRepo.node, httpClient] })
 
 export * as Account from "./account"

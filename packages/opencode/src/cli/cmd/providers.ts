@@ -463,8 +463,10 @@ export const ProvidersLoginCommand = effectCmd({
       )
     }
 
-    if (provider === "opencode") {
-      yield* Prompt.log.info("Create an api key at https://opencode.ai/auth")
+    if (provider === "opencode" || provider === "opencode-go") {
+      yield* Prompt.log.info(
+        "To use your OpenCode account, cancel and run `opencode console login`. Only service accounts use an API key.",
+      )
     }
 
     if (provider === "vercel") {

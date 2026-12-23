@@ -2,6 +2,8 @@ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import type { AuthOAuthResult, Hooks } from "@opencode-ai/plugin"
 import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Auth } from "@/auth"
+import { Account } from "@/account/account"
+import type { Login } from "@/account/schema"
 import { InstanceState } from "@/effect/instance-state"
 import { optional } from "@opencode-ai/core/schema"
 import { Plugin } from "../plugin"
@@ -97,18 +99,29 @@ export interface Interface {
   readonly callback: (input: { providerID: ProviderV2.ID } & CallbackInput) => Effect.Effect<void, Error>
 }
 
+// OpenCode's own providers sign in with a Console account. The account, not a
+// provider credential, supplies their config, so this is not a plugin hook.
+// A plugin that registers auth for one of these providers still wins.
+const consoleProviders = ["opencode", "opencode-go"].map((id) => ProviderV2.ID.make(id))
+const consoleMethods = [
+  new Method({ type: "oauth", label: "OpenCode account" }),
+  new Method({ type: "api", label: "API key (service account)" }),
+]
+
 interface State {
   hooks: Record<ProviderV2.ID, Hook>
   pending: Map<ProviderV2.ID, AuthOAuthResult>
+  consoleLogins: Map<ProviderV2.ID, Login>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ProviderAuth") {}
 
 export const use = serviceUse(Service)
 
-const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.effect(
+const layer: Layer.Layer<Service, never, Account.Service | Auth.Service | Plugin.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const account = yield* Account.Service
     const auth = yield* Auth.Service
     const plugin = yield* Plugin.Service
     const state = yield* InstanceState.make<State>(
@@ -123,6 +136,7 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
             ),
           ),
           pending: new Map<ProviderV2.ID, AuthOAuthResult>(),
+          consoleLogins: new Map<ProviderV2.ID, Login>(),
         }
       }),
     )
@@ -130,7 +144,7 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     const decode = Schema.decodeUnknownSync(Methods)
     const methods = Effect.fn("ProviderAuth.methods")(function* () {
       const hooks = (yield* InstanceState.get(state)).hooks
-      return decode(
+      const plugins = decode(
         Record.map(hooks, (item) =>
           item.methods.map((method) => ({
             type: method.type,
@@ -158,12 +172,21 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
           })),
         ),
       )
+      return { ...Object.fromEntries(consoleProviders.map((id) => [id, consoleMethods])), ...plugins }
     })
 
     const authorize = Effect.fn("ProviderAuth.authorize")(function* (
       input: { providerID: ProviderV2.ID } & AuthorizeInput,
     ) {
-      const { hooks, pending } = yield* InstanceState.get(state)
+      const { hooks, pending, consoleLogins } = yield* InstanceState.get(state)
+      if (!hooks[input.providerID] && consoleProviders.includes(input.providerID)) {
+        if (consoleMethods[input.method]?.type !== "oauth") return
+        const login = yield* account
+          .login(Account.defaultConsoleUrl)
+          .pipe(Effect.mapError(() => new OauthCallbackFailed({})))
+        consoleLogins.set(input.providerID, login)
+        return { url: login.url, method: "auto" as const, instructions: `Enter code: ${login.user}` }
+      }
       const method = hooks[input.providerID].methods[input.method]
       if (method.type !== "oauth") return
 
@@ -188,7 +211,16 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     const callback = Effect.fn("ProviderAuth.callback")(function* (
       input: { providerID: ProviderV2.ID } & CallbackInput,
     ) {
-      const pending = (yield* InstanceState.get(state)).pending
+      const { pending, consoleLogins } = yield* InstanceState.get(state)
+      const login = consoleLogins.get(input.providerID)
+      if (login) {
+        consoleLogins.delete(input.providerID)
+        const result = yield* Account.waitForLogin(account, login).pipe(
+          Effect.mapError(() => new OauthCallbackFailed({})),
+        )
+        if (result._tag !== "PollSuccess") return yield* new OauthCallbackFailed({})
+        return
+      }
       const match = pending.get(input.providerID)
       if (!match) return yield* new OauthMissing({ providerID: input.providerID })
       if (match.method === "code" && !input.code) {
@@ -224,6 +256,6 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
   }),
 )
 
-export const node = LayerNode.make({ service: Service, layer: layer, deps: [Auth.node, Plugin.node] })
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [Account.node, Auth.node, Plugin.node] })
 
 export * as ProviderAuth from "./auth"
