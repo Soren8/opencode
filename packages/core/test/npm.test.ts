@@ -58,6 +58,53 @@ describe("Npm.add", () => {
     expect(entry.entrypoint).toBeDefined()
   })
 
+  // An audit blocks the event loop for minutes and allocates gigabytes on large trees.
+  test("installs from a registry without requesting an audit", async () => {
+    await using tmp = await tmpdir()
+    await writePackage(path.join(tmp.path, "package"), { name: "fixture-audit", main: "index.js" })
+    await Bun.write(path.join(tmp.path, "package", "index.js"), "export const fixture = true\n")
+    const tarball = path.join(tmp.path, "fixture-audit.tgz")
+    expect(await Bun.spawn(["tar", "-czf", tarball, "-C", tmp.path, "package"]).exited).toBe(0)
+
+    const requests: string[] = []
+    await using registry = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => {
+        const url = new URL(req.url)
+        requests.push(url.pathname)
+        if (url.pathname === "/fixture-audit.tgz") return new Response(Bun.file(tarball))
+        if (url.pathname !== "/fixture-audit") return Response.json({})
+        return Response.json({
+          name: "fixture-audit",
+          "dist-tags": { latest: "1.0.0" },
+          versions: {
+            "1.0.0": { name: "fixture-audit", version: "1.0.0", dist: { tarball: `${url.origin}/fixture-audit.tgz` } },
+          },
+        })
+      },
+    })
+    const spec = "fixture-audit@1.0.0"
+    const dir = path.join(tmp.path, "cache", "packages", Npm.sanitize(spec))
+    await fs.mkdir(dir, { recursive: true })
+    await Bun.write(path.join(dir, ".npmrc"), `registry=${registry.url}\naudit=true\noffline=false\n`)
+
+    // The test preload disables audits, which would hide a regression here.
+    const audit = process.env.NPM_CONFIG_AUDIT
+    delete process.env.NPM_CONFIG_AUDIT
+    const entry = await Effect.gen(function* () {
+      return yield* (yield* Npm.Service).add(spec)
+    })
+      .pipe(Effect.scoped, Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+      .finally(() => {
+        if (audit !== undefined) process.env.NPM_CONFIG_AUDIT = audit
+      })
+
+    expect(entry.entrypoint).toBeDefined()
+    expect(requests).toContain("/fixture-audit.tgz")
+    expect(requests.filter((url) => url.includes("/security/"))).toEqual([])
+  })
+
   // The Desktop sidecar runs the server under Node, where import.meta.resolve cannot take a
   // parent URL. Exercise the real Node branch instead of the Bun one the test runner uses.
   test("resolves an importable file URL under Node", async () => {

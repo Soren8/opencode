@@ -98,6 +98,9 @@ const layer = Layer.effect(
           progress: false,
           savePrefix: "",
           ignoreScripts: true,
+          // Nothing reads the report, and computing it blocks the event loop for
+          // minutes and allocates gigabytes on large dependency trees.
+          audit: false,
         })
         return yield* Effect.tryPromise({
           try: () =>
